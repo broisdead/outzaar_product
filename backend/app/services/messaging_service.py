@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from backend.app.models.messaging import Conversation, Message, PendingStatus
+from backend.app.services.events import event_bus
 
 log = logging.getLogger("outzaar.messaging")
 
@@ -87,6 +88,11 @@ def add_inbound(
     except IntegrityError:  # lost a race with a duplicate webhook delivery
         db.rollback()
         return None
+    event_bus.publish({
+        "type": "message.inbound",
+        "conversationId": conv.id,
+        "message": message_out(msg),
+    })
     return msg
 
 
@@ -143,6 +149,13 @@ def apply_status(db: Session, channel: str, external_id: str, status: str, error
     else:
         _advance(msg, status, error)
     db.commit()
+    event_bus.publish({
+        "type": "message.status",
+        "conversationId": msg.conversation_id,
+        "messageId": msg.id,
+        "delivery": msg.delivery,
+        "error": msg.error,
+    })
     return True
 
 

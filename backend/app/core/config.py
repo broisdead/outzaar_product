@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     WHATSAPP_ACCESS_TOKEN: str = ""      # System User permanent token
     WHATSAPP_PHONE_NUMBER_ID: str = ""
     WHATSAPP_API_VERSION: str = "v23.0"  # set to the Graph API version shown in your Meta app
+    WHATSAPP_DEFAULT_TEMPLATE: str = ""  # approved Meta template name for business-initiated outreach
+    WHATSAPP_TEMPLATE_LANG: str = "en_US"
+    WHATSAPP_TEMPLATE_USE_BODY_PARAM: bool = False  # True if template has a {{1}} body placeholder
 
     # Email (inbound webhook + outbound SMTP)
     EMAIL_WEBHOOK_SECRET: str = ""

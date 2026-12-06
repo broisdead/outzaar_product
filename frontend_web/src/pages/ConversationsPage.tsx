@@ -36,6 +36,58 @@ export default function ConversationsPage() {
     }
   }, [])
 
+  // Subscribe to real-time inbound messages and delivery status updates via SSE.
+  useEffect(() => {
+    if (import.meta.env.VITE_USE_MOCK !== 'false') return
+    const apiBase: string = import.meta.env.VITE_API_URL ?? '/api'
+    const es = new EventSource(`${apiBase}/events`)
+    es.onmessage = (ev) => {
+      try {
+        const evt = JSON.parse(ev.data) as {
+          type?: string
+          conversationId?: string
+          messageId?: string
+          delivery?: Message['delivery']
+          message?: Message
+        }
+        if (evt.type === 'message.status' && evt.conversationId && evt.messageId && evt.delivery) {
+          setConversations((prev) =>
+            prev
+              ? prev.map((c) =>
+                  c.id === evt.conversationId
+                    ? {
+                        ...c,
+                        messages: c.messages.map((m) =>
+                          m.id === evt.messageId ? { ...m, delivery: evt.delivery } : m,
+                        ),
+                      }
+                    : c,
+                )
+              : prev,
+          )
+        } else if (evt.type === 'message.inbound' && evt.conversationId && evt.message) {
+          const inbound = evt.message
+          setConversations((prev) => {
+            if (!prev) return prev
+            const exists = prev.some((c) => c.id === evt.conversationId)
+            if (!exists) {
+              void getConversations().then(setConversations)
+              return prev
+            }
+            return prev.map((c) =>
+              c.id === evt.conversationId && !c.messages.some((m) => m.id === inbound.id)
+                ? { ...c, unread: true, messages: [...c.messages, inbound] }
+                : c,
+            )
+          })
+        }
+      } catch {
+        // ignore malformed keepalive/event payloads
+      }
+    }
+    return () => es.close()
+  }, [])
+
   const requested = params.get('c')
   const selectedId =
     conversations && conversations.some((c) => c.id === requested)

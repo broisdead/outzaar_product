@@ -6,6 +6,7 @@ from backend.app.core.database import init_db
 from backend.app.api.routes.health import router as health_router
 from backend.app.api.routes.ai import router as ai_router
 from backend.app.api.routes.conversations import router as conversations_router
+from backend.app.api.routes.events import router as events_router
 from backend.app.api.routes.webhooks import router as webhooks_router
 
 from backend.app.discovery import init_discovery
@@ -74,4 +75,11 @@ app.include_router(
     webhooks_router,
     prefix="/api",
     tags=["Webhooks"],
+)
+
+
+app.include_router(
+    events_router,
+    prefix="/api",
+    tags=["Events"],
 )

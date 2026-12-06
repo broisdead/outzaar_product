@@ -2,13 +2,15 @@
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
-from backend.app.services.messaging_service import SendError, add_inbound, apply_status
+from backend.app.models.messaging import Message
+from backend.app.services.messaging_service import SendError, add_inbound, apply_status, utcnow
 
 log = logging.getLogger("outzaar.whatsapp")
 
@@ -24,18 +26,11 @@ def verify_signature(raw: bytes, header: str | None) -> bool:
     return hmac.compare_digest(expected.encode(), header[7:].encode())
 
 
-def send_text(to: str, body: str) -> str:
-    """Send a text message; returns the wamid. Raises SendError(retryable=...)."""
+def _post_message(payload: dict) -> str:
+    """POST a WhatsApp Cloud API message payload; returns wamid or raises SendError."""
     if not (settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
         raise SendError("WhatsApp is not configured", retryable=False)
     url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
-    payload = {
-        "messaging_product": "whatsapp",
-        "recipient_type": "individual",
-        "to": to,
-        "type": "text",
-        "text": {"preview_url": False, "body": body[:4096]},
-    }
     try:
         r = httpx.post(
             url, json=payload, timeout=15,
@@ -61,6 +56,55 @@ def send_text(to: str, body: str) -> str:
         f"{r.status_code} code={code}: {detail or err.get('message') or r.text[:200]}",
         retryable=r.status_code == 429 or r.status_code >= 500 or code in RETRYABLE_CODES,
     )
+
+
+def send_text(to: str, body: str) -> str:
+    """Send a free-form text message (valid within 24h customer service window)."""
+    return _post_message({
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": to,
+        "type": "text",
+        "text": {"preview_url": False, "body": body[:4096]},
+    })
+
+
+def send_template(
+    to: str,
+    template_name: str,
+    language_code: str = "en_US",
+    body_params: list[str] | None = None,
+) -> str:
+    """Send an approved WhatsApp template message (required outside 24h service window)."""
+    template: dict = {"name": template_name, "language": {"code": language_code}}
+    if body_params:
+        template["components"] = [{
+            "type": "body",
+            "parameters": [{"type": "text", "text": p[:1024]} for p in body_params],
+        }]
+    return _post_message({
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": to,
+        "type": "template",
+        "template": template,
+    })
+
+
+def is_within_service_window(db: Session, conversation_id: str) -> bool:
+    """Return True if the prospect sent an inbound WhatsApp message within the last 24 hours."""
+    cutoff = utcnow() - timedelta(hours=24)
+    latest_inbound = db.scalar(
+        select(Message.sent_at)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.channel == "whatsapp",
+            Message.sender == "prospect",
+        )
+        .order_by(Message.sent_at.desc())
+        .limit(1)
+    )
+    return bool(latest_inbound and latest_inbound >= cutoff)
 
 
 def _inbound_body(m: dict) -> str | None:
