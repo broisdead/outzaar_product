@@ -85,6 +85,25 @@ class Store:
             if path != ":memory:":
                 self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.executescript(SCHEMA)
+            self._ensure_extra_columns()
+
+    def _ensure_extra_columns(self) -> None:
+        existing = {r["name"] for r in self.conn.execute("PRAGMA table_info(companies)").fetchall()}
+        additions = [
+            ("industry", "TEXT DEFAULT ''"),
+            ("industry_key", "TEXT DEFAULT ''"),
+            ("employee_range", "TEXT DEFAULT ''"),
+            ("founded", "INTEGER"),
+            ("revenue", "TEXT DEFAULT ''"),
+            ("facilities", "INTEGER"),
+            ("tags", "TEXT DEFAULT ''"),
+            ("signals_json", "TEXT DEFAULT '[]'"),
+            ("decision_makers_json", "TEXT DEFAULT '[]'"),
+            ("embedding_json", "TEXT DEFAULT ''"),
+        ]
+        for col, col_def in additions:
+            if col not in existing:
+                self.conn.execute(f"ALTER TABLE companies ADD COLUMN {col} {col_def}")
 
     @contextmanager
     def tx(self):
@@ -300,3 +319,7 @@ class Store:
                    WHERE id=? AND (domain IS NULL OR domain='')""",
                 (domain, website, now(), company_id))
         return cur.rowcount > 0
+
+    def update_company_embedding(self, company_id: int, embedding: list[float]) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE companies SET embedding_json=? WHERE id=?", (json.dumps(embedding), company_id))

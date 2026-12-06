@@ -1,7 +1,7 @@
 // Shared domain types. These mirror what the FastAPI backend should return;
 // when the real endpoints exist, adjust these to match the response models.
 
-export type IndustryKey = 'pharma' | 'healthcare' | 'manufacturing' | 'chemicals'
+export type IndustryKey = 'pharma' | 'healthcare' | 'manufacturing' | 'chemicals' | 'saas'
 
 export interface DecisionMaker {
   id: string

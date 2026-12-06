@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion'
-import { Search, Sparkles } from 'lucide-react'
+import { ChevronDown, MapPin, Search, Sparkles } from 'lucide-react'
 import type { IcpProfile } from '../../types'
 import Button from '../ui/Button'
 import Skeleton from '../ui/Skeleton'
@@ -10,6 +10,11 @@ interface Props {
   loading: boolean
   improving: boolean
   searching: boolean
+  location: string
+  locations: string[]
+  onLocationChange: (loc: string) => void
+  minScore: number
+  onMinScoreChange: (score: number) => void
   onImprove: () => void
   onFind: () => void
 }
@@ -34,6 +39,11 @@ export default function IcpUnderstanding({
   loading,
   improving,
   searching,
+  location,
+  locations,
+  onLocationChange,
+  minScore,
+  onMinScoreChange,
   onImprove,
   onFind,
 }: Props) {
@@ -119,26 +129,80 @@ export default function IcpUnderstanding({
         </p>
       )}
 
-      <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-white/[0.06] pt-5">
-        <Button
-          variant="secondary"
-          icon={<Sparkles size={16} />}
-          onClick={onImprove}
-          loading={improving}
-          disabled={loading || searching}
-        >
-          Improve ICP
-        </Button>
-        <Button
-          variant="primary"
-          size="lg"
-          icon={<Search size={17} />}
-          onClick={onFind}
-          loading={searching}
-          disabled={loading || improving || !profile}
-        >
-          Find Prospects
-        </Button>
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.06] pt-5">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <div className="relative flex items-center gap-2">
+            <MapPin size={14} className="text-fg-subtle" />
+            <label htmlFor="presearch-location" className="text-[13px] text-fg-muted">
+              Location
+            </label>
+            <div className="relative">
+              <select
+                id="presearch-location"
+                value={location}
+                onChange={(e) => onLocationChange(e.target.value)}
+                disabled={loading || searching}
+                className="field h-9 appearance-none rounded-xl pl-3 pr-8 text-[13px]"
+              >
+                <option value="auto" className="bg-ink-800">
+                  From ICP ({profile?.location || 'All'})
+                </option>
+                <option value="all" className="bg-ink-800">
+                  All locations
+                </option>
+                {locations.map((c) => (
+                  <option key={c} value={c} className="bg-ink-800">
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                size={14}
+                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <label htmlFor="presearch-min-score" className="text-[13px] text-fg-muted">
+              Min fit score
+            </label>
+            <input
+              id="presearch-min-score"
+              type="range"
+              min={0}
+              max={95}
+              step={5}
+              value={minScore}
+              onChange={(e) => onMinScoreChange(Number(e.target.value))}
+              disabled={loading || searching}
+              className="oz-range w-28 sm:w-32"
+            />
+            <span className="w-7 text-sm font-medium tabular-nums text-fg">{minScore}</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="secondary"
+            icon={<Sparkles size={16} />}
+            onClick={onImprove}
+            loading={improving}
+            disabled={loading || searching}
+          >
+            Improve ICP
+          </Button>
+          <Button
+            variant="primary"
+            size="lg"
+            icon={<Search size={17} />}
+            onClick={onFind}
+            loading={searching}
+            disabled={loading || improving || !profile}
+          >
+            Find Prospects
+          </Button>
+        </div>
       </div>
     </section>
   )

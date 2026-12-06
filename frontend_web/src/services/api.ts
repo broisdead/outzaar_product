@@ -56,16 +56,42 @@ export async function improveIcp(text: string): Promise<{ text: string; profile:
   return request('/icp/improve', { method: 'POST', body: JSON.stringify({ text }) })
 }
 
-// POST /prospects/search  { icp } -> Prospect[]
-export async function getProspects(icp: IcpProfile): Promise<Prospect[]> {
+// GET /prospects/locations -> string[]
+export async function getProspectLocations(): Promise<string[]> {
+  if (USE_MOCK) {
+    return ['Ahmedabad', 'Bengaluru', 'Chennai', 'Hyderabad', 'Mumbai', 'Pune', 'Vadodara']
+  }
+  return request<string[]>('/prospects/locations')
+}
+
+// POST /prospects/search  { icp, icp_text, location, min_fit_score } -> Prospect[]
+export async function getProspects(
+  icp: IcpProfile,
+  icpText?: string,
+  options?: { location?: string; minFitScore?: number },
+): Promise<Prospect[]> {
   if (USE_MOCK) {
     await wait(1300)
     const keys = new Set(icp.industryKeys)
-    return clone(mockProspects.filter((p) => keys.has(p.company.industryKey)))
+    return clone(
+      mockProspects.filter((p) => {
+        if (!keys.has(p.company.industryKey)) return false
+        if (options?.minFitScore !== undefined && p.fitScore < options.minFitScore) return false
+        if (options?.location && !['auto', 'all'].includes(options.location)) {
+          return p.company.city.toLowerCase() === options.location.toLowerCase()
+        }
+        return true
+      }),
+    )
   }
   return request<Prospect[]>('/prospects/search', {
     method: 'POST',
-    body: JSON.stringify({ icp }),
+    body: JSON.stringify({
+      icp,
+      icp_text: icpText,
+      location: options?.location,
+      min_fit_score: options?.minFitScore ?? 55,
+    }),
   })
 }
 

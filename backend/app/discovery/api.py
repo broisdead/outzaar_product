@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from . import get_engine
 from .adapters import company_to_prospect
 from .icp import interpret_icp
+from .search_engine import analyze_icp_profile, improve_icp_text, list_available_locations, search_prospects_db
 
 router = APIRouter()
 
@@ -141,44 +142,59 @@ class TextBody(BaseModel):
 
 @router.post("/icp/analyze")
 def analyze_icp(body: TextBody):
-    """IcpProfile for the 'OUTZAAR understands' panel. Decision makers / needs / signals belong to later phases."""
-    e = get_engine()
-    spec, _ = interpret_icp(body.text, ollama_url=e.s.ollama_url, model=e.s.ollama_model, timeout=e.s.ollama_timeout)
-    return {
-        "industry": ", ".join(spec.industries[:3]) or ", ".join(spec.terms()[:3]),
-        "location": ", ".join(spec.cities or spec.states) or "India (all)",
-        "companySize": spec.company_size or "Any",
-        "potentialNeed": "", "decisionMakers": [], "buyingSignals": [],
-    }
+    """IcpProfile for the 'OUTZAAR understands' panel using local Ollama + rule-based fallback."""
+    profile, _ = analyze_icp_profile(body.text)
+    return profile
+
+
+@router.post("/icp/improve")
+def improve_icp(body: TextBody):
+    """Rewrite a vague ICP into a sharper ICP + updated IcpProfile."""
+    return improve_icp_text(body.text)
+
+
+@router.get("/prospects/locations")
+def prospect_locations():
+    """Return available cities in the company database for pre-search filtering."""
+    return list_available_locations(get_engine().store)
 
 
 class ProspectSearch(BaseModel):
     icp_text: str | None = None
     text: str | None = None
+    icp: dict | None = None
     industry: str | None = None
     location: str | None = None
-    wait_seconds: int = Field(20, ge=0, le=120)
-    limit: int = Field(100, ge=1, le=500)
-    max_queries_per_provider: int | None = 40      # keep interactive searches quick; full runs use /discovery/runs
+    min_fit_score: int = Field(55, ge=0, le=100)
+    limit: int = Field(30, ge=1, le=500)
 
 
 @router.post("/prospects/search")
 def prospects_search(body: ProspectSearch):
-    """Starts a run, waits briefly, returns whatever was found so far as Prospect[].
-    The run keeps going in the background: poll /discovery/runs/{id}/companies for more.
-    The run id is returned in the X-Discovery-Run-Id header."""
-    from fastapi.responses import JSONResponse
-    text = body.icp_text or body.text or " ".join(x for x in (body.industry, body.location) if x)
+    """Database-first hybrid search (TF-IDF vector + rules) returning Prospect[]."""
+    icp = body.icp or {}
+    text = (
+        body.icp_text
+        or body.text
+        or " ".join(
+            str(x)
+            for x in (
+                icp.get("industry") or body.industry,
+                icp.get("potentialNeed"),
+                icp.get("location") or body.location,
+                icp.get("companySize"),
+            )
+            if x
+        )
+    )
     if len(text.strip()) < 3:
         raise HTTPException(422, "No ICP text supplied")
     e = get_engine()
-    run_id = e.create_run(text, {"max_queries_per_provider": body.max_queries_per_provider})
-    e.start_background(run_id)
-    deadline = time.time() + body.wait_seconds
-    while time.time() < deadline:
-        r = e.store.get_run(run_id)
-        if r["status"] not in ("pending", "running") or r["unique_count"] >= body.limit:
-            break
-        time.sleep(0.5)
-    rows = e.store.list_companies(run_id, None, body.limit, 0)
-    return JSONResponse([company_to_prospect(c) for c in rows], headers={"X-Discovery-Run-Id": str(run_id)})
+    return search_prospects_db(
+        e.store,
+        text,
+        profile=body.icp,
+        limit=body.limit,
+        min_fit_score=body.min_fit_score,
+        location_override=body.location,
+    )
