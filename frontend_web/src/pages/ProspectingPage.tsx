@@ -10,7 +10,7 @@ import Button from '../components/ui/Button'
 import EmptyState from '../components/ui/EmptyState'
 import PageHeader from '../components/ui/PageHeader'
 import { defaultIcpText } from '../data/icp'
-import { analyzeIcp, getProspects, improveIcp } from '../services/api'
+import { analyzeIcp, getProspectLocations, getProspects, improveIcp } from '../services/api'
 import type { IcpProfile, Prospect } from '../types'
 
 export default function ProspectingPage() {
@@ -25,7 +25,8 @@ export default function ProspectingPage() {
   const [stale, setStale] = useState(false)
 
   const [minScore, setMinScore] = useState(70)
-  const [city, setCity] = useState('all')
+  const [locationFilter, setLocationFilter] = useState('auto')
+  const [locations, setLocations] = useState<string[]>([])
   const [sort, setSort] = useState<SortKey>('fit')
 
   const [openId, setOpenId] = useState<string | null>(null)
@@ -33,15 +34,22 @@ export default function ProspectingPage() {
 
   const resultsRef = useRef<HTMLElement>(null)
 
-  // First load: understand the default ICP, then run the first search.
+  // First load: fetch available locations, understand the default ICP, then run the first search.
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const p = await analyzeIcp(defaultIcpText)
+      const [locs, p] = await Promise.all([
+        getProspectLocations().catch(() => []),
+        analyzeIcp(defaultIcpText),
+      ])
       if (cancelled) return
+      setLocations(locs)
       setProfile(p)
       setAnalyzing(false)
-      const found = await getProspects(p)
+      const found = await getProspects(p, defaultIcpText, {
+        location: 'auto',
+        minFitScore: 70,
+      })
       if (cancelled) return
       setProspects(found)
       setSearching(false)
@@ -75,33 +83,29 @@ export default function ProspectingPage() {
     pulse()
   }
 
-  const handleFind = async () => {
-    if (!profile) return
+  const runSearch = async (p: IcpProfile, icpText: string, loc = locationFilter, score = minScore) => {
     setSearching(true)
     setStale(false)
-    setCity('all')
     window.setTimeout(
       () => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
       60,
     )
-    const found = await getProspects(profile)
+    const found = await getProspects(p, icpText, { location: loc, minFitScore: score })
     setProspects(found)
     setSearching(false)
   }
 
-  const cities = useMemo(
-    () => Array.from(new Set((prospects ?? []).map((p) => p.company.city))).sort(),
-    [prospects],
-  )
+  const handleFind = async () => {
+    if (!profile) return
+    await runSearch(profile, text)
+  }
 
   const visible = useMemo(() => {
-    const list = (prospects ?? []).filter(
-      (p) => p.fitScore >= minScore && (city === 'all' || p.company.city === city),
-    )
+    const list = [...(prospects ?? [])]
     return list.sort((a, b) =>
       sort === 'fit' ? b.fitScore - a.fitScore : a.company.name.localeCompare(b.company.name),
     )
-  }, [prospects, minScore, city, sort])
+  }, [prospects, sort])
 
   const open = prospects?.find((p) => p.id === openId) ?? null
   const closeDrawer = useCallback(() => setOpenId(null), [])
@@ -113,8 +117,6 @@ export default function ProspectingPage() {
       return next
     })
   }, [])
-
-  const hidden = (prospects?.length ?? 0) - visible.length
 
   return (
     <div className="mx-auto w-full max-w-[1120px] shrink-0 px-5 pb-16 pt-8 sm:px-8 lg:px-10 lg:pt-12">
@@ -133,6 +135,17 @@ export default function ProspectingPage() {
           loading={analyzing}
           improving={improving}
           searching={searching}
+          location={locationFilter}
+          locations={locations}
+          onLocationChange={(loc) => {
+            setLocationFilter(loc)
+            if (prospects !== null) setStale(true)
+          }}
+          minScore={minScore}
+          onMinScoreChange={(score) => {
+            setMinScore(score)
+            if (prospects !== null) setStale(true)
+          }}
           onImprove={handleImprove}
           onFind={handleFind}
         />
@@ -143,28 +156,20 @@ export default function ProspectingPage() {
           <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-fg">Prospects found</h2>
           {!searching && prospects && (
             <p className="text-sm text-fg-muted">
-              {visible.length} of {prospects.length} companies shown
+              {visible.length} {visible.length === 1 ? 'company' : 'companies'} found
             </p>
           )}
         </div>
 
         {stale && !searching && (
           <p className="mt-3 rounded-xl border border-brand-blue/25 bg-brand-blue/[0.07] px-4 py-2.5 text-[13px] text-[#B4C2FF]">
-            Your ideal customer changed. Select Find Prospects to refresh these results.
+            Your search criteria changed. Select Find Prospects to refresh these results.
           </p>
         )}
 
         {!searching && prospects && prospects.length > 0 && (
           <div className="mt-5">
-            <ResultsToolbar
-              minScore={minScore}
-              onMinScore={setMinScore}
-              city={city}
-              cities={cities}
-              onCity={setCity}
-              sort={sort}
-              onSort={setSort}
-            />
+            <ResultsToolbar sort={sort} onSort={setSort} />
           </div>
         )}
 
@@ -175,26 +180,23 @@ export default function ProspectingPage() {
                 <ProspectSkeleton key={i} />
               ))}
             </div>
-          ) : prospects && prospects.length === 0 ? (
-            <EmptyState
-              icon={<SlidersHorizontal size={20} />}
-              title="No matching companies in the demo data"
-              description="The demo covers pharmaceutical, healthcare, industrial and chemical manufacturers. Adjust the description above, or pick one of the examples."
-            />
           ) : visible.length === 0 ? (
             <EmptyState
               icon={<SlidersHorizontal size={20} />}
-              title="No prospects match these filters"
-              description={`${hidden} ${hidden === 1 ? 'company is' : 'companies are'} hidden by the current score and location filters.`}
+              title="No matching companies found"
+              description="Try lowering the minimum fit score, switching to All locations, or adjusting your ICP description."
               action={
-                <Button
-                  onClick={() => {
-                    setMinScore(0)
-                    setCity('all')
-                  }}
-                >
-                  Reset filters
-                </Button>
+                profile ? (
+                  <Button
+                    onClick={() => {
+                      setMinScore(50)
+                      setLocationFilter('all')
+                      void runSearch(profile, text, 'all', 50)
+                    }}
+                  >
+                    Broaden search (All locations, score 50)
+                  </Button>
+                ) : undefined
               }
             />
           ) : (
