@@ -25,6 +25,11 @@ export interface Company {
   founded: number
   revenue: string
   facilities: number
+  phone?: string
+  address?: string
+  rating?: number | null
+  reviewsCount?: number | null
+  mapsUrl?: string
 }
 
 export interface FitFactor {

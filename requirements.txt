@@ -3,13 +3,15 @@ uvicorn[standard]
 
 streamlit
 
-sqlalchemy
+sqlalchemy>=2.0
+psycopg2-binary
+alembic
 pydantic
 pydantic-settings
+PyJWT>=2.8
+cryptography>=42.0
 
 requests
 httpx
 
 python-dotenv
-beautifulsoup4 
-lxml

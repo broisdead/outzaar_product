@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Globe, MapPin, Users } from 'lucide-react'
+import { Check, ChevronRight, Globe, MapPin, Phone, Star, Users } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
 import type { Prospect } from '../../types'
 import Avatar from '../ui/Avatar'
@@ -52,16 +52,35 @@ export default function ProspectCard({ prospect, queued, onOpen }: Props) {
       <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] text-fg-muted">
         <span className="inline-flex items-center gap-1.5">
           <MapPin size={13} className="text-fg-subtle" />
-          {company.city}, {company.state}
+          {company.state ? `${company.city}, ${company.state}` : company.city}
         </span>
-        <span className="inline-flex items-center gap-1.5">
-          <Users size={13} className="text-fg-subtle" />
-          {company.employeeRange} employees
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <Globe size={13} className="text-fg-subtle" />
-          {company.website}
-        </span>
+        {company.rating != null ? (
+          <span className="inline-flex items-center gap-1.5">
+            <Star size={13} className="text-fg-subtle" />
+            {company.rating.toFixed(1)}
+            {company.reviewsCount ? ` (${company.reviewsCount.toLocaleString()})` : ''}
+          </span>
+        ) : (
+          company.employeeRange &&
+          company.employeeRange !== 'Undisclosed' && (
+            <span className="inline-flex items-center gap-1.5">
+              <Users size={13} className="text-fg-subtle" />
+              {company.employeeRange} employees
+            </span>
+          )
+        )}
+        {company.phone && (
+          <span className="inline-flex items-center gap-1.5">
+            <Phone size={13} className="text-fg-subtle" />
+            {company.phone}
+          </span>
+        )}
+        {company.website && (
+          <span className="inline-flex items-center gap-1.5">
+            <Globe size={13} className="text-fg-subtle" />
+            {company.website}
+          </span>
+        )}
       </div>
 
       <p className="mt-3.5 line-clamp-2 text-sm leading-relaxed text-fg-muted">{company.description}</p>
@@ -78,20 +97,35 @@ export default function ProspectCard({ prospect, queued, onOpen }: Props) {
         ))}
       </div>
 
-      <p className="mt-3.5 text-[13px] leading-snug text-fg-subtle">
-        <span className="text-fg-muted">Likely pain: </span>
-        {prospect.painPoints[0]}
-      </p>
+      {prospect.painPoints[0] && (
+        <p className="mt-3.5 text-[13px] leading-snug text-fg-subtle">
+          <span className="text-fg-muted">Likely pain: </span>
+          {prospect.painPoints[0]}
+        </p>
+      )}
 
       <div className="mt-auto pt-5">
         <div className="flex items-center gap-3 border-t border-white/[0.06] pt-4">
-          <Avatar name={lead.name} size="sm" />
-          <div className="min-w-0 flex-1 leading-tight">
-            <p className="truncate text-[13px] font-medium text-fg">{lead.name}</p>
-            <p className="truncate text-xs text-fg-subtle">{lead.title}</p>
-          </div>
-          {decisionMakers.length > 1 && (
-            <span className="text-xs text-fg-subtle">+{decisionMakers.length - 1} more</span>
+          {lead ? (
+            <>
+              <Avatar name={lead.name} size="sm" />
+              <div className="min-w-0 flex-1 leading-tight">
+                <p className="truncate text-[13px] font-medium text-fg">{lead.name}</p>
+                <p className="truncate text-xs text-fg-subtle">{lead.title}</p>
+              </div>
+              {decisionMakers.length > 1 && (
+                <span className="text-xs text-fg-subtle">+{decisionMakers.length - 1} more</span>
+              )}
+            </>
+          ) : (
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="truncate text-[13px] font-medium text-fg">
+                {company.phone || 'View company details'}
+              </p>
+              <p className="truncate text-xs text-fg-subtle">
+                {company.address || (company.state ? `${company.city}, ${company.state}` : company.city)}
+              </p>
+            </div>
           )}
           <ChevronRight
             size={16}

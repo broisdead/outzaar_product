@@ -8,6 +8,7 @@ import Drawer from '../components/ui/Drawer'
 import Skeleton from '../components/ui/Skeleton'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { cn } from '../lib/cn'
+import { getAccessToken } from '../lib/supabase'
 import { analyzeConversation, bookMeeting, getConversations, sendMessage } from '../services/api'
 import type { AIAnalysis, Channel, Conversation, Message } from '../types'
 
@@ -39,53 +40,62 @@ export default function ConversationsPage() {
   // Subscribe to real-time inbound messages and delivery status updates via SSE.
   useEffect(() => {
     if (import.meta.env.VITE_USE_MOCK !== 'false') return
+    let es: EventSource | null = null
+    let closed = false
     const apiBase: string = import.meta.env.VITE_API_URL ?? '/api'
-    const es = new EventSource(`${apiBase}/events`)
-    es.onmessage = (ev) => {
-      try {
-        const evt = JSON.parse(ev.data) as {
-          type?: string
-          conversationId?: string
-          messageId?: string
-          delivery?: Message['delivery']
-          message?: Message
-        }
-        if (evt.type === 'message.status' && evt.conversationId && evt.messageId && evt.delivery) {
-          setConversations((prev) =>
-            prev
-              ? prev.map((c) =>
-                  c.id === evt.conversationId
-                    ? {
-                        ...c,
-                        messages: c.messages.map((m) =>
-                          m.id === evt.messageId ? { ...m, delivery: evt.delivery } : m,
-                        ),
-                      }
-                    : c,
-                )
-              : prev,
-          )
-        } else if (evt.type === 'message.inbound' && evt.conversationId && evt.message) {
-          const inbound = evt.message
-          setConversations((prev) => {
-            if (!prev) return prev
-            const exists = prev.some((c) => c.id === evt.conversationId)
-            if (!exists) {
-              void getConversations().then(setConversations)
-              return prev
-            }
-            return prev.map((c) =>
-              c.id === evt.conversationId && !c.messages.some((m) => m.id === inbound.id)
-                ? { ...c, unread: true, messages: [...c.messages, inbound] }
-                : c,
+    getAccessToken().then((token) => {
+      if (closed) return
+      const url = token ? `${apiBase}/events?token=${encodeURIComponent(token)}` : `${apiBase}/events`
+      es = new EventSource(url)
+      es.onmessage = (ev) => {
+        try {
+          const evt = JSON.parse(ev.data) as {
+            type?: string
+            conversationId?: string
+            messageId?: string
+            delivery?: Message['delivery']
+            message?: Message
+          }
+          if (evt.type === 'message.status' && evt.conversationId && evt.messageId && evt.delivery) {
+            setConversations((prev) =>
+              prev
+                ? prev.map((c) =>
+                    c.id === evt.conversationId
+                      ? {
+                          ...c,
+                          messages: c.messages.map((m) =>
+                            m.id === evt.messageId ? { ...m, delivery: evt.delivery } : m,
+                          ),
+                        }
+                      : c,
+                  )
+                : prev,
             )
-          })
+          } else if (evt.type === 'message.inbound' && evt.conversationId && evt.message) {
+            const inbound = evt.message
+            setConversations((prev) => {
+              if (!prev) return prev
+              const exists = prev.some((c) => c.id === evt.conversationId)
+              if (!exists) {
+                void getConversations().then(setConversations)
+                return prev
+              }
+              return prev.map((c) =>
+                c.id === evt.conversationId && !c.messages.some((m) => m.id === inbound.id)
+                  ? { ...c, unread: true, messages: [...c.messages, inbound] }
+                  : c,
+              )
+            })
+          }
+        } catch {
+          // ignore malformed keepalive/event payloads
         }
-      } catch {
-        // ignore malformed keepalive/event payloads
       }
+    })
+    return () => {
+      closed = true
+      es?.close()
     }
-    return () => es.close()
   }, [])
 
   const requested = params.get('c')

@@ -310,12 +310,21 @@ def _location_match(
 def _industry_match(
     icp_text: str, target_keys: set[str], spec: IcpSpec, company: dict[str, Any]
 ) -> tuple[bool, float, list[str], str]:
+    c_industry = company.get("industry") or company.get("category") or ""
     c_key = (company.get("industry_key") or "").lower()
+    if not c_key and (c_industry or company.get("description")):
+        inferred_keys, _, _, _ = _infer_industry_keys(
+            f"{c_industry} {company.get('description') or ''}",
+            IcpSpec(),
+        )
+        c_key = inferred_keys[0] if inferred_keys else ""
+
     c_text = " ".join([
         company.get("name") or "",
-        company.get("industry") or "",
+        c_industry,
         company.get("description") or "",
         company.get("tags") or "",
+        company.get("icp_fit_reason") or "",
     ]).lower()
 
     terms = [t.lower() for t in spec.terms() if len(t) >= 2 and t.lower() not in _SELLER_PRODUCT_STOPWORDS]
@@ -328,20 +337,21 @@ def _industry_match(
 
     # Direct industry key match
     if target_keys and c_key in target_keys:
-        # Boost when primary (first) key matches or multiple keywords hit
         ratio = min(1.0, len(hits) / max(min(len(all_terms), 4), 1))
         score = 0.82 + 0.18 * ratio
-        return True, score, hits, f"Matches {company.get('industry') or c_key}."
+        return True, score, hits, f"Matches {c_industry or c_key}."
 
-    # No industry_key match: only pass if strong multi-keyword domain match
-    if not target_keys and hits:
+    # No specific industry_key matched (e.g. clothing/retail/local B2B categories in Neon)
+    if not target_keys and (hits or float(company.get("sql_text_score") or 0) > 0):
         ratio = min(1.0, len(hits) / max(min(len(all_terms), 4), 1))
-        return True, 0.55 + 0.4 * ratio, hits, f"Matched keywords: {', '.join(hits[:4])}."
+        return True, 0.58 + 0.37 * ratio, hits, (
+            f"Matched keywords: {', '.join(hits[:4])}." if hits else f"Matches {c_industry or 'search query'}."
+        )
 
     if len(hits) >= 2 and not c_key:
         return True, 0.65, hits, f"Matched keywords: {', '.join(hits[:4])}."
 
-    return False, 0.0, hits, f"Industry ({company.get('industry') or 'unknown'}) does not match target."
+    return False, 0.0, hits, f"Industry ({c_industry or 'unknown'}) does not match target."
 
 
 def _grounded_pain_points(company: dict[str, Any], signals: list[str], need: str) -> list[str]:
@@ -359,10 +369,7 @@ def _grounded_pain_points(company: dict[str, Any], signals: list[str], need: str
 def list_available_locations(store: Store) -> list[str]:
     """Return sorted distinct cities from enriched companies in the DB."""
     ensure_seed_companies(store)
-    rows = store._all(
-        "SELECT DISTINCT city FROM companies WHERE city IS NOT NULL AND city != '' AND (industry != '' OR description != '') ORDER BY city"
-    )
-    return [r["city"] for r in rows]
+    return store.list_available_cities()
 
 
 def search_prospects_db(
@@ -399,15 +406,25 @@ def search_prospects_db(
         size_m = re.search(r"\b(\d{1,4}\s*[–-]\s*\d{1,4})\b", icp_text)
         target_size = size_m.group(1).replace(" ", "") if size_m else ""
 
-    companies = store.list_companies(limit=500, offset=0)
+    query_doc = " ".join([
+        icp_text,
+        profile.get("industry") or "",
+        profile.get("potentialNeed") or "",
+        " ".join(spec.terms()),
+    ])
+    companies = store.search_company_candidates(
+        cities=target_cities,
+        states=target_states,
+        query_text=query_doc,
+        limit=250,
+    )
     if not companies:
         return []
 
     # 1. Pre-filter candidates by completeness, location, and industry/domain relevance
     candidates: list[dict[str, Any]] = []
     for c in companies:
-        # Exclude unenriched domain-only link rows unless they have rich metadata
-        if not c.get("description") and not c.get("industry"):
+        if not c.get("description") and not c.get("category") and not c.get("industry"):
             continue
         loc_ok, loc_score, loc_note = _location_match(target_cities, target_states, c)
         if not loc_ok:
@@ -427,24 +444,19 @@ def search_prospects_db(
     if not candidates:
         return []
 
-    # 2. Vector similarity (TF-IDF cosine) over filtered candidates
+    # 2. Vector similarity (TF-IDF cosine + optional SQL FTS/trigram) over filtered candidates
     docs = [
         " ".join([
             item["company"].get("name") or "",
-            item["company"].get("industry") or "",
+            item["company"].get("category") or item["company"].get("industry") or "",
             item["company"].get("description") or "",
-            item["company"].get("tags") or "",
+            item["company"].get("address") or "",
+            item["company"].get("icp_fit_reason") or "",
             item["company"].get("city") or "",
             item["company"].get("state") or "",
         ])
         for item in candidates
     ]
-    query_doc = " ".join([
-        icp_text,
-        profile.get("industry") or "",
-        profile.get("potentialNeed") or "",
-        " ".join(spec.terms()),
-    ])
     vec_scores = _tfidf_cosine_scores(query_doc, docs)
     max_vec = max(vec_scores) if vec_scores else 0.25
     vec_denom = max(max_vec, 0.22)
@@ -455,7 +467,11 @@ def search_prospects_db(
 
     for item, vec_sim in zip(candidates, vec_scores):
         c = item["company"]
-        size_score, _, size_note = _size_overlap_score(target_size, c.get("employee_range") or "")
+        emp_range = c.get("employee_range") or ""
+        if emp_range:
+            size_score, _, size_note = _size_overlap_score(target_size, emp_range)
+        else:
+            size_score, size_note = 0.9, "Headcount not listed in directory record."
         norm_vec = min(1.0, vec_sim / vec_denom)
 
         raw_score = (
@@ -464,18 +480,33 @@ def search_prospects_db(
             + 0.15 * item["loc_score"]
             + 0.10 * size_score
         )
+        db_fit = c.get("icp_fit_score") or 0
+        if db_fit > 0:
+            raw_score = max(raw_score, 0.75 * raw_score + 0.25 * min(1.0, float(db_fit) / 100.0))
         fit_score = max(0, min(99, round(raw_score * 100)))
         if fit_score < min_fit_score:
             continue
 
-        signals = json.loads(c.get("signals_json") or "[]")
-        decision_makers = json.loads(c.get("decision_makers_json") or "[]")
+        signals = json.loads(c.get("signals_json") or "[]") if c.get("signals_json") else []
+        if not signals:
+            if c.get("rating") is not None and c.get("reviews_count"):
+                signals.append(f"{float(c['rating']):.1f}★ ({int(c['reviews_count']):,} reviews)")
+            elif c.get("rating") is not None:
+                signals.append(f"{float(c['rating']):.1f}★ rating")
+            if c.get("phone"):
+                signals.append("Verified phone")
+            if c.get("website") or c.get("domain"):
+                signals.append("Website listed")
+        decision_makers = json.loads(c.get("decision_makers_json") or "[]") if c.get("decision_makers_json") else []
         lead_dm = decision_makers[0] if decision_makers else None
 
+        c_industry = c.get("category") or c.get("industry") or "B2B Services"
+        inferred_keys, _, _, _ = _infer_industry_keys(f"{c_industry} {c.get('description') or ''}", IcpSpec())
+        c_industry_key = c.get("industry_key") or (inferred_keys[0] if inferred_keys else "saas")
+
         matched_kw = f" Matched: {', '.join(item['hits'][:4])}." if item["hits"] else ""
-        emp = c.get("employee_range")
-        emp_part = f" ({emp} employees)" if emp else ""
-        why = f"{c.get('industry') or 'B2B company'} in {c.get('city') or 'India'}{emp_part}.{matched_kw}"
+        emp_part = f" ({emp_range} employees)" if emp_range else ""
+        why = c.get("icp_fit_reason") or f"{c_industry} in {c.get('city') or 'India'}{emp_part}.{matched_kw}"
 
         if lead_dm:
             outreach_angle = (
@@ -492,16 +523,21 @@ def search_prospects_db(
             "company": {
                 "id": str(c["id"]),
                 "name": c.get("name") or c.get("domain") or "Unknown company",
-                "industry": c.get("industry") or "B2B Services",
-                "industryKey": c.get("industry_key") or "saas",
+                "industry": c_industry,
+                "industryKey": c_industry_key,
                 "city": c.get("city") or "India",
                 "state": c.get("state") or "",
-                "employeeRange": c.get("employee_range") or "50-200",
+                "employeeRange": emp_range or "Undisclosed",
                 "website": c.get("website") or (f"https://{c['domain']}" if c.get("domain") else ""),
                 "description": c.get("description") or "",
-                "founded": c.get("founded") or 2015,
+                "founded": c.get("founded") or 0,
                 "revenue": c.get("revenue") or "Undisclosed",
                 "facilities": c.get("facilities") or 1,
+                "phone": c.get("phone") or "",
+                "address": c.get("address") or "",
+                "rating": c.get("rating"),
+                "reviewsCount": c.get("reviews_count"),
+                "mapsUrl": c.get("maps_url") or "",
             },
             "fitScore": fit_score,
             "signals": signals,
@@ -510,7 +546,7 @@ def search_prospects_db(
             "whyIdentified": why,
             "fitReasoning": [
                 {"label": "Industry match", "score": round(item["ind_score"] * 100), "note": item["ind_note"]},
-                {"label": "Semantic relevance", "score": min(99, round(norm_vec * 100)), "note": "TF-IDF vector similarity against ICP."},
+                {"label": "Semantic relevance", "score": min(99, round(norm_vec * 100)), "note": "TF-IDF & full-text similarity against ICP."},
                 {"label": "Location match", "score": round(item["loc_score"] * 100), "note": item["loc_note"]},
                 {"label": "Company size", "score": round(size_score * 100), "note": size_note},
             ],

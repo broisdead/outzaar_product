@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
-from backend.app.models.messaging import Message
+from backend.app.models.messaging import Message, WhatsAppAccount
 from backend.app.services.messaging_service import SendError, add_inbound, apply_status, utcnow
 
 log = logging.getLogger("outzaar.whatsapp")
@@ -26,15 +26,47 @@ def verify_signature(raw: bytes, header: str | None) -> bool:
     return hmac.compare_digest(expected.encode(), header[7:].encode())
 
 
-def _post_message(payload: dict) -> str:
+def resolve_account_by_phone_id(db: Session, phone_number_id: str) -> WhatsAppAccount | None:
+    if not phone_number_id:
+        return None
+    return db.scalar(
+        select(WhatsAppAccount).where(
+            WhatsAppAccount.phone_number_id == phone_number_id,
+            WhatsAppAccount.active.is_(True),
+        )
+    )
+
+
+def resolve_account_for_tenant(db: Session, tenant_id: str) -> WhatsAppAccount | None:
+    if not tenant_id:
+        return None
+    return db.scalar(
+        select(WhatsAppAccount)
+        .where(
+            WhatsAppAccount.tenant_id == tenant_id,
+            WhatsAppAccount.active.is_(True),
+        )
+        .order_by(WhatsAppAccount.created_at.desc())
+        .limit(1)
+    )
+
+
+def _post_message(
+    payload: dict,
+    *,
+    phone_number_id: str | None = None,
+    access_token: str | None = None,
+) -> str:
     """POST a WhatsApp Cloud API message payload; returns wamid or raises SendError."""
-    if not (settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
+    token = access_token or settings.WHATSAPP_ACCESS_TOKEN
+    pid = phone_number_id or settings.WHATSAPP_PHONE_NUMBER_ID
+    if not (token and pid):
         raise SendError("WhatsApp is not configured", retryable=False)
-    url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
+    url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{pid}/messages"
     try:
         r = httpx.post(
             url, json=payload, timeout=15,
-            headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
+            headers={"Authorization": f"Bearer {token}"},
         )
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise SendError(f"connection failed: {e.__class__.__name__}", retryable=True)  # nothing was sent
@@ -58,15 +90,25 @@ def _post_message(payload: dict) -> str:
     )
 
 
-def send_text(to: str, body: str) -> str:
+def send_text(
+    to: str,
+    body: str,
+    *,
+    phone_number_id: str | None = None,
+    access_token: str | None = None,
+) -> str:
     """Send a free-form text message (valid within 24h customer service window)."""
-    return _post_message({
-        "messaging_product": "whatsapp",
-        "recipient_type": "individual",
-        "to": to,
-        "type": "text",
-        "text": {"preview_url": False, "body": body[:4096]},
-    })
+    return _post_message(
+        {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to,
+            "type": "text",
+            "text": {"preview_url": False, "body": body[:4096]},
+        },
+        phone_number_id=phone_number_id,
+        access_token=access_token,
+    )
 
 
 def send_template(
@@ -74,6 +116,9 @@ def send_template(
     template_name: str,
     language_code: str = "en_US",
     body_params: list[str] | None = None,
+    *,
+    phone_number_id: str | None = None,
+    access_token: str | None = None,
 ) -> str:
     """Send an approved WhatsApp template message (required outside 24h service window)."""
     template: dict = {"name": template_name, "language": {"code": language_code}}
@@ -82,13 +127,17 @@ def send_template(
             "type": "body",
             "parameters": [{"type": "text", "text": p[:1024]} for p in body_params],
         }]
-    return _post_message({
-        "messaging_product": "whatsapp",
-        "recipient_type": "individual",
-        "to": to,
-        "type": "template",
-        "template": template,
-    })
+    return _post_message(
+        {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to,
+            "type": "template",
+            "template": template,
+        },
+        phone_number_id=phone_number_id,
+        access_token=access_token,
+    )
 
 
 def is_within_service_window(db: Session, conversation_id: str) -> bool:
@@ -136,9 +185,14 @@ def process_payload(db: Session, payload: dict) -> None:
             if change.get("field") != "messages":
                 continue
             value = change.get("value") or {}
-            pid = (value.get("metadata") or {}).get("phone_number_id")
-            if settings.WHATSAPP_PHONE_NUMBER_ID and pid != settings.WHATSAPP_PHONE_NUMBER_ID:
+            pid = str((value.get("metadata") or {}).get("phone_number_id") or "")
+            account = resolve_account_by_phone_id(db, pid)
+            if account is not None:
+                tenant_id = account.tenant_id
+            elif settings.WHATSAPP_PHONE_NUMBER_ID and pid != settings.WHATSAPP_PHONE_NUMBER_ID:
                 continue
+            else:
+                tenant_id = "default"
             names = {c.get("wa_id"): (c.get("profile") or {}).get("name", "") for c in value.get("contacts") or []}
 
             for m in value.get("messages") or []:
@@ -148,7 +202,17 @@ def process_payload(db: Session, payload: dict) -> None:
                         continue
                     sender = m["from"]
                     sent_at = datetime.fromtimestamp(int(m["timestamp"]), timezone.utc).replace(tzinfo=None)
-                    add_inbound(db, "whatsapp", sender, body, m["id"], names.get(sender, ""), sent_at)
+                    add_inbound(
+                        db,
+                        "whatsapp",
+                        sender,
+                        body,
+                        m["id"],
+                        names.get(sender, ""),
+                        sent_at,
+                        tenant_id=tenant_id,
+                        phone_number_id=pid,
+                    )
                 except (KeyError, TypeError, ValueError, AttributeError):
                     log.warning("skipping malformed WhatsApp message")
 

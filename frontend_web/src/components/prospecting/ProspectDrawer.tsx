@@ -1,4 +1,4 @@
-import { Check, Globe, MapPin, Plus } from 'lucide-react'
+import { Check, ExternalLink, Globe, MapPin, Phone, Plus, Star } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import type { Prospect } from '../../types'
 import Avatar from '../ui/Avatar'
@@ -10,8 +10,10 @@ import ScoreRing, { scoreColor } from '../ui/ScoreRing'
 interface Props {
   prospect: Prospect | null
   queued: boolean
+  starting?: boolean
+  error?: string | null
   onClose: () => void
-  onToggleQueue: (id: string) => void
+  onStartOutreach: (prospect: Prospect) => void
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -23,7 +25,14 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-export default function ProspectDrawer({ prospect: current, queued, onClose, onToggleQueue }: Props) {
+export default function ProspectDrawer({
+  prospect: current,
+  queued,
+  starting = false,
+  error = null,
+  onClose,
+  onStartOutreach,
+}: Props) {
   // Keep the last prospect around so the panel content stays put while it slides out.
   const last = useRef<Prospect | null>(null)
   if (current) last.current = current
@@ -48,23 +57,58 @@ export default function ProspectDrawer({ prospect: current, queued, onClose, onT
                 <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[13px] text-fg-muted">
                   <span className="inline-flex items-center gap-1.5">
                     <MapPin size={13} className="text-fg-subtle" />
-                    {prospect.company.city}, {prospect.company.state}
+                    {prospect.company.state
+                      ? `${prospect.company.city}, ${prospect.company.state}`
+                      : prospect.company.city}
                   </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Globe size={13} className="text-fg-subtle" />
-                    {prospect.company.website}
-                  </span>
+                  {prospect.company.phone && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Phone size={13} className="text-fg-subtle" />
+                      {prospect.company.phone}
+                    </span>
+                  )}
+                  {prospect.company.rating != null && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Star size={13} className="text-fg-subtle" />
+                      {prospect.company.rating.toFixed(1)}
+                      {prospect.company.reviewsCount
+                        ? ` (${prospect.company.reviewsCount.toLocaleString()} reviews)`
+                        : ''}
+                    </span>
+                  )}
+                  {prospect.company.website && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Globe size={13} className="text-fg-subtle" />
+                      {prospect.company.website}
+                    </span>
+                  )}
+                  {prospect.company.mapsUrl && (
+                    <a
+                      href={prospect.company.mapsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-brand-blue hover:underline"
+                    >
+                      <ExternalLink size={12} />
+                      Google Maps
+                    </a>
+                  )}
                 </div>
                 <ScoreRing score={prospect.fitScore} size={64} label />
               </div>
             </header>
 
             <Section title="Company overview">
-              <p className="text-sm leading-relaxed text-fg-muted">{prospect.company.description}</p>
+              <p className="text-sm leading-relaxed text-fg-muted">
+                {prospect.company.description || prospect.company.industry}
+              </p>
+              {prospect.company.address && (
+                <p className="mt-2.5 text-[13px] text-fg-subtle">{prospect.company.address}</p>
+              )}
               <dl className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
                 {[
                   ['Employees', prospect.company.employeeRange],
-                  ['Founded', String(prospect.company.founded)],
+                  ['Founded', prospect.company.founded > 0 ? String(prospect.company.founded) : '—'],
                   ['Revenue', prospect.company.revenue],
                   ['Facilities', String(prospect.company.facilities)],
                 ].map(([k, v]) => (
@@ -121,23 +165,25 @@ export default function ProspectDrawer({ prospect: current, queued, onClose, onT
               </ul>
             </Section>
 
-            <Section title="Decision makers">
-              <ul className="space-y-3">
-                {prospect.decisionMakers.map((dm) => (
-                  <li
-                    key={dm.id}
-                    className="flex gap-3.5 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3.5"
-                  >
-                    <Avatar name={dm.name} />
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-fg">{dm.name}</p>
-                      <p className="text-[13px] text-fg-muted">{dm.title}</p>
-                      <p className="mt-1.5 text-[13px] leading-relaxed text-fg-subtle">{dm.note}</p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </Section>
+            {prospect.decisionMakers.length > 0 && (
+              <Section title="Decision makers">
+                <ul className="space-y-3">
+                  {prospect.decisionMakers.map((dm) => (
+                    <li
+                      key={dm.id}
+                      className="flex gap-3.5 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3.5"
+                    >
+                      <Avatar name={dm.name} />
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-fg">{dm.name}</p>
+                        <p className="text-[13px] text-fg-muted">{dm.title}</p>
+                        <p className="mt-1.5 text-[13px] leading-relaxed text-fg-subtle">{dm.note}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            )}
 
             <section className="px-7 pb-8 pt-6">
               <div className="rounded-2xl border border-brand-blue/25 bg-gradient-to-br from-brand-blue/[0.10] to-brand-violet/[0.07] p-5">
@@ -147,17 +193,21 @@ export default function ProspectDrawer({ prospect: current, queued, onClose, onT
             </section>
           </div>
 
-          <footer className="flex items-center justify-between gap-3 border-t border-white/[0.07] bg-ink-900/70 px-7 py-4">
-            <Button variant="ghost" onClick={onClose}>
-              Close
-            </Button>
-            <Button
-              variant={queued ? 'secondary' : 'primary'}
-              icon={queued ? <Check size={16} /> : <Plus size={16} />}
-              onClick={() => onToggleQueue(prospect.id)}
-            >
-              {queued ? 'Queued for outreach' : 'Add to outreach'}
-            </Button>
+          <footer className="border-t border-white/[0.07] bg-ink-900/70 px-7 py-4">
+            {error && <p className="mb-2.5 text-xs text-danger">{error}</p>}
+            <div className="flex items-center justify-between gap-3">
+              <Button variant="ghost" onClick={onClose}>
+                Close
+              </Button>
+              <Button
+                variant={queued ? 'secondary' : 'primary'}
+                icon={queued ? <Check size={16} /> : <Plus size={16} />}
+                disabled={starting}
+                onClick={() => onStartOutreach(prospect)}
+              >
+                {starting ? 'Opening…' : queued ? 'Open in conversations' : 'Add to outreach'}
+              </Button>
+            </div>
           </footer>
         </>
       )}

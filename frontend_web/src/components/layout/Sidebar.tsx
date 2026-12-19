@@ -1,11 +1,14 @@
 import { motion } from 'framer-motion'
+import { LogOut } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import { cn } from '../../lib/cn'
+import { useAuth } from '../auth/AuthContext'
 import Logo from '../ui/Logo'
 import AgentStatus from './AgentStatus'
 import { navItems } from './navItems'
 
 export default function Sidebar() {
+  const { configured, user, signOut } = useAuth()
   return (
     <aside className="hidden w-[248px] shrink-0 flex-col border-r border-white/[0.06] bg-ink-900/60 px-4 pb-4 pt-6 backdrop-blur-xl lg:flex">
       <div className="px-2">
@@ -37,7 +40,20 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      <div className="mt-auto">
+      <div className="mt-auto space-y-3">
+        {configured && user && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2">
+            <span className="truncate text-xs text-fg-muted">{user.email}</span>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              title="Sign out"
+              className="shrink-0 text-fg-subtle hover:text-fg"
+            >
+              <LogOut size={14} />
+            </button>
+          </div>
+        )}
         <AgentStatus />
       </div>
     </aside>

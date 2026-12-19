@@ -1,5 +1,6 @@
 import { SlidersHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import IcpInput from '../components/prospecting/IcpInput'
 import IcpUnderstanding from '../components/prospecting/IcpUnderstanding'
 import ProspectCard from '../components/prospecting/ProspectCard'
@@ -10,7 +11,7 @@ import Button from '../components/ui/Button'
 import EmptyState from '../components/ui/EmptyState'
 import PageHeader from '../components/ui/PageHeader'
 import { defaultIcpText } from '../data/icp'
-import { analyzeIcp, getProspectLocations, getProspects, improveIcp } from '../services/api'
+import { analyzeIcp, getProspectLocations, getProspects, improveIcp, startConversation } from '../services/api'
 import type { IcpProfile, Prospect } from '../types'
 
 export default function ProspectingPage() {
@@ -29,8 +30,11 @@ export default function ProspectingPage() {
   const [locations, setLocations] = useState<string[]>([])
   const [sort, setSort] = useState<SortKey>('fit')
 
+  const navigate = useNavigate()
   const [openId, setOpenId] = useState<string | null>(null)
   const [queued, setQueued] = useState<Set<string>>(new Set())
+  const [startingOutreach, setStartingOutreach] = useState(false)
+  const [outreachError, setOutreachError] = useState<string | null>(null)
 
   const resultsRef = useRef<HTMLElement>(null)
 
@@ -108,15 +112,44 @@ export default function ProspectingPage() {
   }, [prospects, sort])
 
   const open = prospects?.find((p) => p.id === openId) ?? null
-  const closeDrawer = useCallback(() => setOpenId(null), [])
-  const toggleQueue = useCallback((id: string) => {
-    setQueued((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  const closeDrawer = useCallback(() => {
+    setOpenId(null)
+    setOutreachError(null)
   }, [])
+  const handleStartOutreach = useCallback(
+    async (prospect: Prospect) => {
+      const phone = (prospect.company.phone ?? '').trim()
+      if (!phone) {
+        setOutreachError('No phone number on record for WhatsApp outreach.')
+        return
+      }
+      setOutreachError(null)
+      setStartingOutreach(true)
+      try {
+        const lead = prospect.decisionMakers[0]
+        const conv = await startConversation({
+          channel: 'whatsapp',
+          address: phone,
+          name: lead?.name || prospect.company.name,
+          title: lead?.title || '',
+          company: prospect.company.name,
+          industry: prospect.company.industry,
+          context: prospect.outreachAngle,
+        })
+        setQueued((prev) => {
+          const next = new Set(prev)
+          next.add(prospect.id)
+          return next
+        })
+        navigate(`/conversations?c=${encodeURIComponent(conv.id)}`)
+      } catch (err) {
+        setOutreachError(err instanceof Error ? err.message : 'Could not start outreach conversation.')
+      } finally {
+        setStartingOutreach(false)
+      }
+    },
+    [navigate],
+  )
 
   return (
     <div className="mx-auto w-full max-w-[1120px] shrink-0 px-5 pb-16 pt-8 sm:px-8 lg:px-10 lg:pt-12">
@@ -217,8 +250,10 @@ export default function ProspectingPage() {
       <ProspectDrawer
         prospect={open}
         queued={open ? queued.has(open.id) : false}
+        starting={startingOutreach}
+        error={outreachError}
         onClose={closeDrawer}
-        onToggleQueue={toggleQueue}
+        onStartOutreach={handleStartOutreach}
       />
     </div>
   )

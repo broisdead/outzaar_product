@@ -4,9 +4,9 @@ from __future__ import annotations
 import re
 import urllib.parse
 from dataclasses import dataclass
+from typing import Any
 
 from .geo import canonical_city, canonical_state, detect_locations, state_of
-from .providers.base import RawItem
 
 # Domains that are aggregators / directories / social / media, NOT a company's own site.
 # A result on one of these never yields a company "domain".
@@ -223,7 +223,7 @@ class NormalizedItem:
         return bool(self.name_norm or self.domain) and not self.is_listing and self.verdict == "ok"
 
 
-def normalize(item: RawItem, trusted: bool = False) -> NormalizedItem:
+def normalize(item: Any, trusted: bool = False) -> NormalizedItem:
     """`trusted` = structured provider data (Maps, Apollo, directory scrapers): skip the name filter."""
     raw_website = (item.website or "").strip()
     raw_source = (item.source_url or "").strip()

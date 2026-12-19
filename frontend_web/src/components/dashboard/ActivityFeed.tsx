@@ -1,10 +1,9 @@
-import { Calendar, Mail, Radar, Sparkles, Users } from 'lucide-react'
-import type { ComponentType } from 'react'
+import { Calendar, Mail, Radar, Sparkles, Users, type LucideIcon } from 'lucide-react'
 import { formatRelative, minutesAgo } from '../../lib/time'
 import type { Activity, ActivityKind } from '../../types'
 import Skeleton from '../ui/Skeleton'
 
-const icons: Record<ActivityKind, ComponentType<{ size?: number; strokeWidth?: number }>> = {
+const icons: Record<ActivityKind, LucideIcon> = {
   prospect: Radar,
   contact: Users,
   message: Mail,

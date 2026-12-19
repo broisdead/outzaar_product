@@ -11,7 +11,6 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from .geo import CITIES, STATES, TOP_HUBS, canonical_city, detect_locations, state_of
-from .http import HttpClient
 
 DEFAULT_COMPANY_TYPES = ["companies", "startups", "firms", "providers"]
 STOPWORDS = set("""a an the and or of in for with to from at by on who that which are is be we our their
@@ -126,42 +125,3 @@ def fallback_interpret(text: str) -> IcpSpec:
         states=states,
         source="fallback",
     )
-
-
-def interpret_icp(text: str, *, ollama_url: str, model: str, timeout: int = 90,
-                  http: HttpClient | None = None) -> tuple[IcpSpec, str | None]:
-    """Returns (spec, error). error is set when Ollama failed and the fallback was used."""
-    base = fallback_interpret(text)
-    http = http or HttpClient(timeout=timeout, retries=1)
-    try:
-        resp = http.post_json(
-            ollama_url.rstrip("/") + "/api/generate",
-            {"model": model, "prompt": PROMPT.format(icp=text), "stream": False,
-             "format": "json", "options": {"temperature": 0.2}},
-        )
-        data = json.loads(resp.get("response", "{}"))
-        if not isinstance(data, dict):
-            raise ValueError("Ollama did not return a JSON object")
-        spec = IcpSpec(
-            raw_text=text,
-            industries=_clean_list(data.get("industries"), 5),
-            sub_industries=_clean_list(data.get("sub_industries"), 12),
-            synonyms=_clean_list(data.get("synonyms"), 12),
-            keywords=_clean_list(data.get("keywords"), 10),
-            company_types=_clean_list(data.get("company_types"), 8),
-            cities=[canonical_city(c) for c in _clean_list(data.get("cities"), 20)],
-            states=_clean_list(data.get("states"), 20),
-            company_size=str(data.get("company_size") or "")[:80],
-            source="ollama",
-        )
-        if not spec.terms():
-            raise ValueError("Ollama returned no usable terms")
-        # Never lose locations the user literally typed
-        spec.cities = list(dict.fromkeys(spec.cities + base.cities))
-        spec.states = list(dict.fromkeys(spec.states + base.states))
-        # Keep base company types if Ollama returned empty
-        if not spec.company_types and base.company_types:
-            spec.company_types = base.company_types
-        return spec, None
-    except Exception as e:                       # Ollama down, timeout, bad JSON ...
-        return base, f"Ollama interpretation failed, used rule-based fallback: {e}"

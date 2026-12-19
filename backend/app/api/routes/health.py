@@ -1,36 +1,34 @@
 from fastapi import APIRouter
 
 from backend.app.core.config import settings
-from backend.app.services.ollama_service import ollama_service
-
+from backend.app.services.llm_provider import GeminiProvider, GroqProvider
 
 router = APIRouter()
 
 
 @router.get("/health")
 def health_check():
-
-    ollama_available = ollama_service.is_available()
+    gemini = GeminiProvider()
+    groq = GroqProvider()
 
     return {
         "status": "ok",
         "service": settings.APP_NAME,
         "environment": settings.APP_ENV,
-        "ollama": {
-            "available": ollama_available,
-            "model": settings.OLLAMA_MODEL,
+        "ai": {
+            "primary": {"provider": "gemini", "available": gemini.is_available(), "model": gemini.model},
+            "fallback": {"provider": "groq", "available": groq.is_available(), "model": groq.model},
         },
     }
 
 
-@router.get("/ollama")
-def ollama_status():
-
-    available = ollama_service.is_available()
-    models = ollama_service.get_models()
+@router.get("/ai")
+def ai_status():
+    gemini = GeminiProvider()
+    groq = GroqProvider()
 
     return {
-        "available": available,
-        "configured_model": settings.OLLAMA_MODEL,
-        "installed_models": models,
+        "available": gemini.is_available() or groq.is_available(),
+        "primary": {"provider": "gemini", "available": gemini.is_available(), "model": gemini.model},
+        "fallback": {"provider": "groq", "available": groq.is_available(), "model": groq.model},
     }

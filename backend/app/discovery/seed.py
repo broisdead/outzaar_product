@@ -9,7 +9,10 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy import and_, or_, select, update
+
 from .geo import canonical_city, canonical_state
+from .models import Company
 from .normalize import normalize_name
 from .store import Store, now
 
@@ -296,65 +299,56 @@ def _humanize_domain(domain: str) -> str:
 
 
 def ensure_seed_companies(store: Store) -> int:
-    """Upsert SEED_COMPANIES if the DB lacks rich named companies, and backfill blank names."""
+    """Upsert SEED_COMPANIES for local/in-memory SQLite only; never mutate an external Postgres DB."""
+    if store.is_postgres:
+        return 0
     ts = now()
     inserted_or_updated = 0
-    with store.tx() as c:
+    with store.tx() as conn:
         for item in SEED_COMPANIES:
-            existing = c.execute("SELECT id, name, industry FROM companies WHERE domain=?", (item["domain"],)).fetchone()
-            fields = (
-                item["name"],
-                normalize_name(item["name"]),
-                item["domain"],
-                item["website"],
-                item["city"],
-                canonical_city(item["city"]).lower(),
-                item["state"],
-                canonical_state(item["state"]).lower(),
-                "India",
-                item["description"],
-                "high",
-                item["industry"],
-                item["industry_key"],
-                item["employee_range"],
-                item["founded"],
-                item["revenue"],
-                item["facilities"],
-                item["tags"],
-                json.dumps(item["signals"]),
-                json.dumps(item["decision_makers"]),
-            )
+            existing = conn.execute(
+                select(Company.id, Company.name, Company.category, Company.icp_fit_reason).where(
+                    Company.domain == item["domain"]
+                )
+            ).fetchone()
+            values = {
+                "name": item["name"],
+                "name_norm": normalize_name(item["name"]),
+                "domain": item["domain"],
+                "website": item["website"],
+                "city": item["city"],
+                "city_norm": canonical_city(item["city"]).lower(),
+                "state": item["state"],
+                "state_norm": canonical_state(item["state"]).lower(),
+                "country": "India",
+                "description": item["description"],
+                "category": item["industry"],
+                "icp_fit_score": 80,
+                "icp_fit_reason": "; ".join(item.get("signals", [])) + (f" | {item['tags']}" if item.get("tags") else ""),
+                "confidence": "high",
+            }
             if existing:
-                if not existing["name"] or not existing["industry"]:
-                    c.execute(
-                        """UPDATE companies SET
-                             name=?, name_norm=?, domain=?, website=?, city=?, city_norm=?,
-                             state=?, state_norm=?, country=?, description=?, confidence=?,
-                             industry=?, industry_key=?, employee_range=?, founded=?, revenue=?,
-                             facilities=?, tags=?, signals_json=?, decision_makers_json=?, updated_at=?
-                           WHERE id=?""",
-                        (*fields, ts, existing["id"]),
+                if not existing[1] or not existing[2] or not existing[3]:
+                    conn.execute(
+                        update(Company).where(Company.id == existing[0]).values(**values, updated_at=ts)
                     )
                     inserted_or_updated += 1
             else:
-                c.execute(
-                    """INSERT INTO companies(
-                         name, name_norm, domain, website, city, city_norm,
-                         state, state_norm, country, description, confidence,
-                         industry, industry_key, employee_range, founded, revenue,
-                         facilities, tags, signals_json, decision_makers_json,
-                         created_at, updated_at
-                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (*fields, ts, ts),
+                conn.execute(
+                    Company.__table__.insert().values(**values, created_at=ts, updated_at=ts)
                 )
                 inserted_or_updated += 1
 
-        # Give any remaining domain-only rows a readable fallback name so UI cards aren't blank
-        blanks = c.execute("SELECT id, domain FROM companies WHERE (name IS NULL OR name='') AND domain != ''").fetchall()
-        for row in blanks:
-            pretty = _humanize_domain(row["domain"])
-            c.execute(
-                "UPDATE companies SET name=?, name_norm=?, updated_at=? WHERE id=?",
-                (pretty, normalize_name(pretty), ts, row["id"]),
+        blanks = conn.execute(
+            select(Company.id, Company.domain).where(
+                and_(or_(Company.name.is_(None), Company.name == ""), Company.domain != "")
+            )
+        ).fetchall()
+        for cid, dom in blanks:
+            pretty = _humanize_domain(dom)
+            conn.execute(
+                update(Company)
+                .where(Company.id == cid)
+                .values(name=pretty, name_norm=normalize_name(pretty), updated_at=ts)
             )
     return inserted_or_updated

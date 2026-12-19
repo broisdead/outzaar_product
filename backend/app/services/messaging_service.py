@@ -35,25 +35,45 @@ def normalize_address(channel: str, address: str) -> str:
     return address.strip().lower()
 
 
-def _find_conv(db: Session, channel: str, address: str) -> Conversation | None:
+def _find_conv(db: Session, channel: str, address: str, tenant_id: str = "default") -> Conversation | None:
     return db.scalar(
-        select(Conversation).where(Conversation.channel == channel, Conversation.address == address)
+        select(Conversation).where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.channel == channel,
+            Conversation.address == address,
+        )
     )
 
 
-def get_or_create_conversation(db: Session, channel: str, address: str, name: str = "", **fields) -> Conversation:
+def get_or_create_conversation(
+    db: Session,
+    channel: str,
+    address: str,
+    name: str = "",
+    tenant_id: str = "default",
+    **fields,
+) -> Conversation:
     address = normalize_address(channel, address)
-    conv = _find_conv(db, channel, address)
+    conv = _find_conv(db, channel, address, tenant_id=tenant_id)
     if conv is None:
-        conv = Conversation(channel=channel, address=address, contact_name=name or address, **fields)
+        conv = Conversation(
+            tenant_id=tenant_id,
+            channel=channel,
+            address=address,
+            contact_name=name or address,
+            **fields,
+        )
         db.add(conv)
         try:
             db.commit()
         except IntegrityError:  # created concurrently by another request
             db.rollback()
-            conv = _find_conv(db, channel, address)
-    elif name and conv.contact_name == conv.address:
-        conv.contact_name = name  # replace the placeholder name once we learn the real one
+            conv = _find_conv(db, channel, address, tenant_id=tenant_id)
+    else:
+        if name and conv.contact_name == conv.address:
+            conv.contact_name = name  # replace the placeholder name once we learn the real one
+        if fields.get("phone_number_id") and not conv.phone_number_id:
+            conv.phone_number_id = fields["phone_number_id"]
     return conv
 
 
@@ -92,7 +112,7 @@ def add_inbound(
         "type": "message.inbound",
         "conversationId": conv.id,
         "message": message_out(msg),
-    })
+    }, tenant_id=conv.tenant_id)
     return msg
 
 
@@ -149,13 +169,14 @@ def apply_status(db: Session, channel: str, external_id: str, status: str, error
     else:
         _advance(msg, status, error)
     db.commit()
+    conv = db.get(Conversation, msg.conversation_id)
     event_bus.publish({
         "type": "message.status",
         "conversationId": msg.conversation_id,
         "messageId": msg.id,
         "delivery": msg.delivery,
         "error": msg.error,
-    })
+    }, tenant_id=conv.tenant_id if conv else None)
     return True
 
 
@@ -188,10 +209,12 @@ def conversation_out(c: Conversation) -> dict:
     }
 
 
-def list_conversations(db: Session) -> list[dict]:
+def list_conversations(db: Session, tenant_id: str | None = None) -> list[dict]:
+    stmt = select(Conversation)
+    if tenant_id is not None:
+        stmt = stmt.where(Conversation.tenant_id == tenant_id)
     rows = db.scalars(
-        select(Conversation)
-        .where(Conversation.messages.any())  # the UI assumes at least one message
+        stmt
         .options(selectinload(Conversation.messages))
         .order_by(Conversation.last_message_at.desc())
     ).all()

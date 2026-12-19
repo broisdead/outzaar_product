@@ -16,13 +16,35 @@ def _id() -> str:
     return uuid.uuid4().hex
 
 
-class Conversation(Base):
-    """One thread per (channel, address): phone digits for WhatsApp, lowercase email for email."""
+class WhatsAppAccount(Base):
+    """Per-client WhatsApp Business phone number connected to Outzaar's Meta App."""
 
-    __tablename__ = "conversations"
-    __table_args__ = (UniqueConstraint("channel", "address", name="uq_conv_channel_address"),)
+    __tablename__ = "whatsapp_accounts"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    phone_number_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    waba_id: Mapped[str] = mapped_column(String(64), default="")
+    display_phone: Mapped[str] = mapped_column(String(32), default="")
+    business_name: Mapped[str] = mapped_column(String(255), default="")
+    access_token: Mapped[str] = mapped_column(Text, default="")
+    default_template: Mapped[str] = mapped_column(String(128), default="")
+    template_lang: Mapped[str] = mapped_column(String(16), default="en_US")
+    template_use_body_param: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
+class Conversation(Base):
+    """One thread per (tenant, channel, address): phone digits for WhatsApp, lowercase email for email."""
+
+    __tablename__ = "conversations"
+    __table_args__ = (UniqueConstraint("tenant_id", "channel", "address", name="uq_conv_tenant_channel_address"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    phone_number_id: Mapped[str] = mapped_column(String(64), default="", index=True)
     channel: Mapped[str] = mapped_column(String(16))
     address: Mapped[str] = mapped_column(String(255))
     contact_name: Mapped[str] = mapped_column(String(255), default="")

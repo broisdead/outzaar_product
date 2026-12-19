@@ -13,9 +13,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app.core.config import settings
-from backend.app.core.database import Base
+from backend.app.core.database import Base, get_db
 from backend.app.main import app
-from backend.app.models.messaging import Conversation, Message
+from backend.app.models.messaging import Conversation, Message, WhatsAppAccount
 from backend.app.services import outbound, whatsapp_service
 from backend.app.services.events import EventBus
 from backend.app.services.messaging_service import SendError, utcnow
@@ -153,3 +153,121 @@ def test_event_bus_publish_subscribe():
             assert '"delivered"' in item
 
     asyncio.run(_run())
+
+
+def test_multitenant_webhook_and_outbound_routing(monkeypatch):
+    db = _mem_session()
+    db.add_all([
+        WhatsAppAccount(
+            tenant_id="client_a",
+            phone_number_id="111",
+            access_token="tok-a",
+            default_template="tpl_a",
+            business_name="Client A",
+        ),
+        WhatsAppAccount(
+            tenant_id="client_b",
+            phone_number_id="222",
+            access_token="tok-b",
+            default_template="tpl_b",
+            business_name="Client B",
+        ),
+    ])
+    db.commit()
+
+    # Inbound messages from the SAME prospect phone to two different client phone_number_ids stay isolated
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [{
+            "changes": [
+                {
+                    "field": "messages",
+                    "value": {
+                        "metadata": {"phone_number_id": "111"},
+                        "contacts": [{"wa_id": "919876543210", "profile": {"name": "Asha"}}],
+                        "messages": [{"from": "919876543210", "id": "wamid.a.1", "timestamp": "1733500000", "type": "text", "text": {"body": "Hi A"}}],
+                    },
+                },
+                {
+                    "field": "messages",
+                    "value": {
+                        "metadata": {"phone_number_id": "222"},
+                        "contacts": [{"wa_id": "919876543210", "profile": {"name": "Asha"}}],
+                        "messages": [{"from": "919876543210", "id": "wamid.b.1", "timestamp": "1733500001", "type": "text", "text": {"body": "Hi B"}}],
+                    },
+                },
+            ],
+        }],
+    }
+    whatsapp_service.process_payload(db, payload)
+
+    convs = db.query(Conversation).order_by(Conversation.tenant_id).all()
+    assert len(convs) == 2
+    assert [(c.tenant_id, c.phone_number_id, c.address) for c in convs] == [
+        ("client_a", "111", "919876543210"),
+        ("client_b", "222", "919876543210"),
+    ]
+
+    # Outbound uses the owning client's phone_number_id and access_token
+    sent_calls = []
+
+    def _fake_post(url, json=None, timeout=None, headers=None):
+        sent_calls.append((url, headers["Authorization"], json))
+
+        class _Resp:
+            status_code = 200
+            def json(self):
+                return {"messages": [{"id": f"wamid.out.{len(sent_calls)}"}]}
+        return _Resp()
+
+    monkeypatch.setattr(whatsapp_service.httpx, "post", _fake_post)
+    for conv in convs:
+        m = Message(conversation_id=conv.id, sender="outzaar", channel="whatsapp", body="Reply", delivery="sending")
+        db.add(m)
+        db.commit()
+        outbound._send(db, conv, m)
+
+    assert len(sent_calls) == 2
+    assert "/111/messages" in sent_calls[0][0] and sent_calls[0][1] == "Bearer tok-a"
+    assert "/222/messages" in sent_calls[1][0] and sent_calls[1][1] == "Bearer tok-b"
+
+
+def test_whatsapp_accounts_endpoints():
+    db = _mem_session()
+
+    def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        r_post = client.post(
+            "/api/whatsapp/accounts",
+            headers={"X-Tenant-Id": "acme"},
+            json={
+                "phone_number_id": "555123",
+                "access_token": "secret-token",
+                "business_name": "Acme Corp",
+                "default_template": "intro_v1",
+            },
+        )
+        assert r_post.status_code == 200
+        body = r_post.json()
+        assert body["tenantId"] == "acme"
+        assert body["phoneNumberId"] == "555123"
+        assert body["hasToken"] is True
+        assert "access_token" not in body and "accessToken" not in body
+
+        r_get = client.get("/api/whatsapp/accounts", headers={"X-Tenant-Id": "acme"})
+        assert r_get.status_code == 200
+        assert len(r_get.json()) == 1
+
+        # Other tenant cannot see or claim the same phone_number_id
+        r_conflict = client.post(
+            "/api/whatsapp/accounts",
+            headers={"X-Tenant-Id": "other"},
+            json={"phone_number_id": "555123", "access_token": "steal"},
+        )
+        assert r_conflict.status_code == 409
+    finally:
+        app.dependency_overrides.clear()
